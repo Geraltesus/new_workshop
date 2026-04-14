@@ -1,7 +1,7 @@
 from dataclasses import dataclass
 from typing import Optional
 from opentelemetry.context import Context
-from opentelemetry.trace import NonRecordingSpan
+from opentelemetry.trace import NonRecordingSpan, Span, Status, StatusCode
 from opentelemetry import trace
 from opentelemetry.instrumentation.aiohttp_client import AioHttpClientInstrumentor
 from opentelemetry.instrumentation.logging import LoggingInstrumentor
@@ -87,6 +87,22 @@ def setup_tracing(app=None) -> bool:
 
 def get_tracer(name: str):
     return trace.get_tracer(name)
+
+
+def record_span_error(span: Optional[Span], exc: BaseException) -> None:
+    """
+    Единый способ пометить span ошибочным.
+    Не должен ломать бизнес-логику, даже если tracing выключен или span невалиден.
+    """
+    if span is None:
+        return
+    try:
+        span.record_exception(exc)
+        span.set_attribute("error.type", exc.__class__.__name__)
+        span.set_attribute("error.message", str(exc))
+        span.set_status(Status(StatusCode.ERROR, str(exc)))
+    except (AttributeError, TypeError, ValueError):
+        return
 
 
 def get_openinference_parent_context_from_capture() -> Optional[Context]:

@@ -11,7 +11,7 @@ from src.api.endpoints.models import router as models_router
 from src.api.endpoints.metrics import router as metrics_router
 from src.composition import build_components
 from src.domain.exceptions import OrchestratorError
-from src.infrastructure.observability.tracing import setup_tracing
+from src.infrastructure.observability.tracing import record_span_error, setup_tracing
 
 logging.basicConfig(level=logging.INFO)
 logger = logging.getLogger(__name__)
@@ -40,8 +40,13 @@ app = FastAPI(
 
 @app.middleware("http")
 async def add_trace_headers(request: Request, call_next):
-    response: Response = await call_next(request)
     span = trace.get_current_span()
+    try:
+        response: Response = await call_next(request)
+    except Exception as exc:
+        record_span_error(span, exc)
+        raise
+
     span_ctx = span.get_span_context() if span is not None else None
     if span_ctx and getattr(span_ctx, "is_valid", False):
         response.headers["X-Trace-Id"] = format(span_ctx.trace_id, "032x")

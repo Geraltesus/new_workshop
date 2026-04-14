@@ -3,13 +3,18 @@ from __future__ import annotations
 import asyncio
 import html
 import json
+import logging
+import time
 from typing import Any, AsyncGenerator, Dict, Optional, Tuple
 
 from src.config import settings
 from src.infrastructure.observability.metrics import monitor_model_performance
+from src.infrastructure.observability.tracing import get_tracer, record_span_error
 
 NODE_NAMES = frozenset({"prepare", "assistant", "executor", "coder", "validator", "god_node"})
 _TOOL_OUTPUT_MAX_CHARS = 8000
+logger = logging.getLogger(__name__)
+tracer = get_tracer(__name__)
 
 
 def _emit_progress_enabled() -> bool:
@@ -142,7 +147,7 @@ def _serialize_tool_output(output: Any) -> str:
     return text
 
 
-async def stream_sse_events(
+async def _stream_sse_events_impl(
     *,
     workflow: Any,
     initial_state: Dict[str, Any],
@@ -158,6 +163,24 @@ async def stream_sse_events(
     """
     sent_role = False
     emit_progress = _emit_progress_enabled()
+    first_token_sent = False
+    trace_span = None
+
+    try:
+        from opentelemetry import trace
+        trace_span = trace.get_current_span()
+    except (ImportError, RuntimeError):
+        trace_span = None
+
+    def mark_first_token() -> None:
+        nonlocal first_token_sent
+        if first_token_sent:
+            return
+        first_token_sent = True
+        first_token_ms = (time.time() - start_time) * 1000
+        if trace_span is not None:
+            trace_span.set_attribute("stream.first_token_ms", first_token_ms)
+            trace_span.add_event("stream.first_token", {"stream.first_token_ms": first_token_ms})
 
     async for event in workflow.astream_events(initial_state, config=config, version="v2"):
         kind = event.get("event") or ""
@@ -222,6 +245,7 @@ async def stream_sse_events(
             if token:
                 token_text = token if isinstance(token, str) else str(token)
                 if token_text:
+                    mark_first_token()
                     sent_role, role_chunk = ensure_role_chunk(
                         uid=uid,
                         created=created,
@@ -250,6 +274,7 @@ async def stream_sse_events(
             if token:
                 token_text = token if isinstance(token, str) else str(token)
                 if token_text:
+                    mark_first_token()
                     sent_role, role_chunk = ensure_role_chunk(
                         uid=uid,
                         created=created,
@@ -401,11 +426,51 @@ async def stream_sse_events(
                 {**state.values, "task_type": "chat_completions_stream", "start_time": start_time}
             )
     # TO-DO: Добавить кастомную обработку исключений
-    except (RuntimeError, ValueError, IOError):
-        pass
+    except (RuntimeError, ValueError, IOError) as exc:
+        logger.exception("Failed to read final stream state for thread_id=%s", thread_id)
+        if trace_span is not None:
+            record_span_error(trace_span, exc)
 
     yield format_chunk(
         uid=uid, created=created, model=model_name, content="", role=None, finish_reason="stop", thread_id=thread_id
     )
     await asyncio.sleep(0)
     yield "data: [DONE]\n\n"
+
+
+async def stream_sse_events(
+    *,
+    workflow: Any,
+    initial_state: Dict[str, Any],
+    config: Dict[str, Any],
+    uid: str,
+    created: int,
+    model_name: str,
+    thread_id: str,
+    start_time: float,
+) -> AsyncGenerator[str, None]:
+    with tracer.start_as_current_span("stream.sse") as span:
+        span.set_attribute("workshop.thread_id", thread_id)
+        span.set_attribute("workshop.model", model_name)
+        span.set_attribute("workshop.stream", True)
+        span.set_attribute("workshop.recursion_limit", config.get("recursion_limit", 0))
+        span.set_attribute("workshop.messages.in_count", len(initial_state.get("messages") or []))
+        span.add_event("stream.started")
+        try:
+            async for chunk in _stream_sse_events_impl(
+                workflow=workflow,
+                initial_state=initial_state,
+                config=config,
+                uid=uid,
+                created=created,
+                model_name=model_name,
+                thread_id=thread_id,
+                start_time=start_time,
+            ):
+                yield chunk
+            span.add_event("stream.completed")
+            span.set_attribute("stream.total_ms", (time.time() - start_time) * 1000)
+        except Exception as exc:
+            span.add_event("stream.error")
+            record_span_error(span, exc)
+            raise

@@ -5,7 +5,7 @@ from typing import Dict, Any, Optional, List
 from dataclasses import dataclass, field
 from contextlib import asynccontextmanager, contextmanager
 
-from src.infrastructure.observability.tracing import get_tracer
+from src.infrastructure.observability.tracing import get_tracer, record_span_error
 
 logger = logging.getLogger(__name__)
 tracer = get_tracer(__name__)
@@ -113,12 +113,13 @@ def track_performance(operation_name: str, **metadata: Any):
             metric.finish(success=True)
             span.set_attribute("operation.success", True)
             span.set_attribute("operation.duration_ms", metric.duration_ms)
-        except (RuntimeError, ValueError, TypeError, KeyError) as e:
+        except Exception as e:
             error_msg = str(e)
             metric.finish(success=False, error_message=error_msg)
             span.set_attribute("operation.success", False)
             span.set_attribute("operation.error", error_msg)
             span.set_attribute("operation.duration_ms", metric.duration_ms)
+            record_span_error(span, e)
             raise
         finally:
             _performance_tracker.add_metric(metric)
@@ -144,12 +145,13 @@ async def track_performance_async(operation_name: str, **metadata: Any):
             metric.finish(success=True)
             span.set_attribute("operation.success", True)
             span.set_attribute("operation.duration_ms", metric.duration_ms)
-        except (RuntimeError, ValueError, TypeError, KeyError) as e:
+        except Exception as e:
             error_msg = str(e)
             metric.finish(success=False, error_message=error_msg)
             span.set_attribute("operation.success", False)
             span.set_attribute("operation.error", error_msg)
             span.set_attribute("operation.duration_ms", metric.duration_ms)
+            record_span_error(span, e)
             raise
         finally:
             _performance_tracker.add_metric(metric)

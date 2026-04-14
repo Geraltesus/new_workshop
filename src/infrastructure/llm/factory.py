@@ -4,8 +4,9 @@ from functools import lru_cache
 from typing import Optional, Any
 from langchain_core.language_models import BaseChatModel
 from langchain_ollama import ChatOllama
+
 from src.config import settings
-from src.infrastructure.observability.tracing import get_tracer
+from src.infrastructure.observability.tracing import get_tracer, record_span_error
 
 _tracer = get_tracer(__name__)
 
@@ -39,13 +40,22 @@ class TracedChatOllama(ChatOllama):
     async def ainvoke(self, *args, **kwargs):
         messages = args[0] if args else kwargs.get("input", [])
 
-        with _tracer.start_as_current_span("ollama.chat.invoke") as span:
+        with _tracer.start_as_current_span("llm.ollama.invoke") as span:
             span.set_attribute("llm.vendor", "ollama")
             span.set_attribute("llm.model", self.model)
             span.set_attribute("llm.base_url", self.base_url)
+            span.set_attribute("llm.temperature", self.temperature)
+            span.set_attribute("llm.num_ctx", self.num_ctx)
+            span.set_attribute("llm.top_p", self.top_p)
+            span.set_attribute("llm.top_k", self.top_k)
+            span.set_attribute("llm.stream", self.stream)
             span.set_attribute("llm.input.messages", _serialize_for_trace(messages))
 
-            response = await super().ainvoke(*args, **kwargs)
+            try:
+                response = await super().ainvoke(*args, **kwargs)
+            except Exception as exc:
+                record_span_error(span, exc)
+                raise
 
             span.set_attribute("llm.output", _serialize_for_trace(response))
 
@@ -54,21 +64,31 @@ class TracedChatOllama(ChatOllama):
     async def astream(self, *args, **kwargs):
         messages = args[0] if args else kwargs.get("input", [])
 
-        with _tracer.start_as_current_span("ollama.chat.stream") as span:
+        with _tracer.start_as_current_span("llm.ollama.stream") as span:
             span.set_attribute("llm.vendor", "ollama")
             span.set_attribute("llm.model", self.model)
+            span.set_attribute("llm.base_url", self.base_url)
+            span.set_attribute("llm.temperature", self.temperature)
+            span.set_attribute("llm.num_ctx", self.num_ctx)
+            span.set_attribute("llm.top_p", self.top_p)
+            span.set_attribute("llm.top_k", self.top_k)
+            span.set_attribute("llm.stream", self.stream)
             span.set_attribute("llm.input.messages", _serialize_for_trace(messages))
 
             full_response = ""
 
-            async for chunk in super().astream(*args, **kwargs):
-                try:
-                    if hasattr(chunk, "content") and chunk.content:
-                        full_response += chunk.content
-                except (AttributeError, TypeError):
-                    pass
+            try:
+                async for chunk in super().astream(*args, **kwargs):
+                    try:
+                        if hasattr(chunk, "content") and chunk.content:
+                            full_response += chunk.content
+                    except (AttributeError, TypeError):
+                        pass
 
-                yield chunk
+                    yield chunk
+            except Exception as exc:
+                record_span_error(span, exc)
+                raise
 
             span.set_attribute("llm.output", _serialize_for_trace(full_response))
 
@@ -76,16 +96,14 @@ class TracedChatOllama(ChatOllama):
 def _manual_llm_spans_enabled() -> bool:
     """
     Глобально включить TracedChatOllama для всех ролей (дубли с авто-инструментацией возможны).
-    По умолчанию выключено; для кодера см. settings.OLLAMA_TRACE_CODER.
+    По умолчанию выключено, чтобы не дублировать OpenInference/LangChain spans.
     """
     v = (os.getenv("ORCHESTRATOR_MANUAL_LLM_SPANS") or "false").strip().lower()
     return v in ("1", "true", "yes", "y", "on")
 
 
 def _use_traced_ollama(role: str) -> bool:
-    if _manual_llm_spans_enabled():
-        return True
-    return bool(role == "coder" and settings.OLLAMA_TRACE_CODER)
+    return _manual_llm_spans_enabled()
 
 
 @lru_cache(maxsize=32)
@@ -131,7 +149,7 @@ def get_llm(
     top_p = settings.LLM_TOP_P
     top_k = settings.LLM_TOP_K
     think = settings.LLM_THINK
-    num_predict = settings.LLM_TOP_P
+    num_predict = settings.LLM_NUM_PREDICT
     use_traced = _use_traced_ollama(role)
 
     return _create_llm_instance(model, base_url, stream, temperature, num_ctx, top_p, top_k, think, num_predict, use_traced)
