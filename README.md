@@ -71,8 +71,8 @@
 
 ## Предварительная настройка: 
 - Создать .env (скопировать содержимое с .env.example)
-- в .env переопределить адрес OLLAMA_BASE_URL на локально поднятую ollama/доступную модель в сети OpenVPN(в будущем)
-- В .env в LLM_MODEL вставить имя поднятой модели
+- По умолчанию Ollama поднимается в docker compose и доступна сервису по адресу `http://ollama:11434`
+- В .env в LLM_MODEL вставить имя модели, которую нужно скачать и использовать
 
 ## Команда для запуска и сборки зависимостей:
 ```shell
@@ -84,4 +84,5 @@ docker compose up --build
 OpenWebUI - http://localhost:8080/
 Orchestrator swagger docs - http://localhost:8000/docs/
 Phoenix UI - http://localhost:6006/
+Ollama API - http://localhost:11434/
 ```

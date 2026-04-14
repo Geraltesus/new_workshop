@@ -1,16 +1,44 @@
 services:
+  ollama:
+    image: ollama/ollama:0.13.0
+    ports:
+      - "11434:11434"
+    volumes:
+      - ollama-data:/root/.ollama
+    healthcheck:
+      test: ["CMD", "ollama", "list"]
+      interval: 10s
+      timeout: 5s
+      retries: 12
+    networks:
+      - workshop-net
+
+  ollama-pull:
+    image: ollama/ollama:0.13.0
+    environment:
+      OLLAMA_HOST: http://ollama:11434
+    command: pull ${LLM_MODEL:-qwen3:14b}
+    depends_on:
+      ollama:
+        condition: service_healthy
+    networks:
+      - workshop-net
+
   workshop:
     build: .
     ports:
       - "8000:8000"
     environment:
-      OLLAMA_BASE_URL: ${OLLAMA_BASE_URL:-http://10.129.0.56:11434}
+      OLLAMA_BASE_URL: http://ollama:11434
       PHOENIX_COLLECTOR_ENDPOINT: ${PHOENIX_COLLECTOR_ENDPOINT:-http://phoenix:4317}
       PHOENIX_PROJECT_NAME: ${PHOENIX_PROJECT_NAME:-workshop}
       LLM_MODEL: ${LLM_MODEL:-qwen3:14b}
       LLM_TEMPERATURE: ${LLM_TEMPERATURE:-0.1}
       LLM_NUM_CTX: ${LLM_NUM_CTX:-8192}
       RECURSION_LIMIT: ${RECURSION_LIMIT:-80}
+    depends_on:
+      ollama-pull:
+        condition: service_completed_successfully
 
     networks:
       - workshop-net
@@ -44,6 +72,7 @@ services:
       - workshop-net
 
 volumes:
+  ollama-data:
   open-webui-data:
   phoenix-data:
 
